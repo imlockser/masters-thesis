@@ -4,10 +4,13 @@ import { listenToRun } from './events'
 
 const url = '/agent/runs/run-1/events'
 const getToken = () => 'test-access-token'
-const terminal: AgentEvent = { sequence: 2, type: 'run_failed', error: 'ConnectionError' }
+const attempt = { round: 1, attempt_id: 'attempt-1' }
+const roundStarted: AgentEvent = { id: 0, kind: 'round_started', ...attempt }
+const terminal: AgentEvent = { id: 2, kind: 'failed', message: 'ConnectionError' }
 
 function frame(event: AgentEvent) {
-  return `id: ${event.sequence}\nevent: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`
+  const { id, ...data } = event
+  return `id: ${id}\nevent: ${event.kind}\ndata: ${JSON.stringify(data)}\n\n`
 }
 
 function stream(...chunks: (string | Uint8Array)[]) {
@@ -34,11 +37,11 @@ afterEach(() => {
 })
 
 it.each(['\n', '\r\n', '\r'])('authorizes SSE and reads split UTF-8, multiline data, and %j lines', async (newline) => {
-  const delta: AgentEvent = { sequence: 1, type: 'text_delta', message_index: 0, text: 'Привіт ☀' }
+  const delta: AgentEvent = { id: 1, kind: 'thinking', ...attempt, text: 'Привіт ☀' }
   const multiline = JSON.stringify(delta, null, 2).replace(/\n/g, '\ndata: ')
   const text = ': keepalive\n\n'
-    + frame({ sequence: 0, type: 'generation_started', message_index: 0 })
-    + `id: 1\nevent: text_delta\ndata: ${multiline}\n\n`
+    + frame(roundStarted)
+    + `id: 1\nevent: thinking\ndata: ${multiline}\n\n`
     + frame(terminal)
   const bytes = new TextEncoder().encode(text.replace(/\n/g, newline))
   const source = stream(...Array.from(bytes, (byte) => Uint8Array.of(byte)))
@@ -66,10 +69,10 @@ it.each(['\n', '\r\n', '\r'])('authorizes SSE and reads split UTF-8, multiline d
 
 it.each(['eof', 'read-error'])('resumes after %s with a renewed token, discarding incomplete and duplicate events', async (failure) => {
   let token = 'first-access-token'
-  const first = stream(frame({ sequence: 0, type: 'generation_started', message_index: 0 }), 'id: 1\nevent: text_delta\ndata: {')
+  const first = stream(frame(roundStarted), 'id: 1\nevent: thinking\ndata: {')
   const second = stream(
-    frame({ sequence: 0, type: 'generation_started', message_index: 0 }),
-    frame({ sequence: 1, type: 'text_delta', message_index: 0, text: 'Recovered' }),
+    frame(roundStarted),
+    frame({ id: 1, kind: 'thinking', ...attempt, text: 'Recovered' }),
     frame(terminal),
   )
   const fetch = vi.fn<typeof globalThis.fetch>()
@@ -93,16 +96,19 @@ it.each(['eof', 'read-error'])('resumes after %s with a renewed token, discardin
   expect(headers[0].get('Authorization')).toBe('Bearer first-access-token')
   expect(headers[1].get('Authorization')).toBe('Bearer renewed-access-token')
   expect(headers[1].get('Last-Event-ID')).toBe('0')
-  expect(onEvent.mock.calls.map(([event]) => event.sequence)).toEqual([0, 1, 2])
+  expect(onEvent.mock.calls.map(([event]) => event.id)).toEqual([0, 1, 2])
   expect(onFailure).not.toHaveBeenCalled()
   expect(vi.getTimerCount()).toBe(0)
 })
 
-it('delivers run_completed and closes without processing trailing events or reconnecting', async () => {
+it('delivers done and closes without processing trailing events or reconnecting', async () => {
   const completed: AgentEvent = {
-    sequence: 0,
-    type: 'run_completed',
-    result: { chat_id: 'chat-1', messages: [], artifacts: [] },
+    id: 0,
+    kind: 'done',
+    output: [],
+    rounds: 1,
+    duration_sec: 2,
+    usage: null,
   }
   const source = stream(frame(completed) + frame(terminal))
   const fetch = vi.fn().mockResolvedValue(source.response)
@@ -122,7 +128,7 @@ it('delivers run_completed and closes without processing trailing events or reco
 
 it('reconnects after stream_error without advancing the resume cursor', async () => {
   const first = stream(
-    frame({ sequence: 0, type: 'generation_started', message_index: 0 }),
+    frame(roundStarted),
     'event: stream_error\ndata: {"error":"Unavailable"}\n\n',
   )
   const fetch = vi.fn<typeof globalThis.fetch>()
@@ -259,11 +265,11 @@ it('rejects responses that are not SSE', async () => {
 })
 
 it.each([
-  'id: 0\nevent: text_delta\ndata: {"type":"text_delta","sequence":-1}\n\n',
-  'id: 0\nevent: text_delta\ndata: {"type":"run_failed","sequence":0}\n\n',
-  'id: 0\nevent: text_delta\ndata: null\n\n',
-  'id: 0\nevent: text_delta\ndata: {broken JSON}\n\n',
-  'id: 7\nevent: text_delta\ndata: {"type":"text_delta","sequence":0}\n\n',
+  'id: -1\nevent: thinking\ndata: {"kind":"thinking","round":1,"attempt_id":"a","text":"x"}\n\n',
+  'id: 0\nevent: thinking\ndata: {"kind":"failed","message":"x"}\n\n',
+  'id: 0\nevent: thinking\ndata: null\n\n',
+  'id: 0\nevent: thinking\ndata: {broken JSON}\n\n',
+  'event: thinking\ndata: {"kind":"thinking","round":1,"attempt_id":"a","text":"x"}\n\n',
 ])('rejects malformed event data without reconnecting: %s', async (chunk) => {
   const source = stream(chunk)
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue(source.response))

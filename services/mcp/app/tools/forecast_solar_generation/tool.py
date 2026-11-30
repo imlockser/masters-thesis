@@ -7,10 +7,12 @@ from pydantic import AwareDatetime, ValidationError
 from ...mcp import mcp
 from ...solar.cache import forecast_cache
 from ...solar.models import ForecastResult, ForecastWindow
+from ..table_artifact import TABLE_ARTIFACT_META, table_output_schema, with_table
 
 
 @mcp.tool(
-    output_schema=ForecastResult.model_json_schema(mode="serialization"),
+    output_schema=table_output_schema(ForecastResult),
+    meta=TABLE_ARTIFACT_META,
     annotations={"readOnlyHint": True},
 )
 async def forecast_solar_generation(
@@ -68,11 +70,24 @@ async def forecast_solar_generation(
         )
     except ValueError as error:
         return ToolResult(content=f"Solar forecast unavailable: {error}", is_error=True)
-    except (OSError, KeyError):
+    except OSError, KeyError:
         return ToolResult(
             content="The current solar forecast could not be read.", is_error=True
         )
 
+    rows = [
+        {
+            "timestamp": hour.interval_start.isoformat(),
+            "generation_mw": hour.generation_mw,
+            "energy_mwh": hour.energy_mwh,
+        }
+        for hour in result.hours
+    ]
+    columns = [
+        ("timestamp", "datetime"),
+        ("generation_mw", "number"),
+        ("energy_mwh", "number"),
+    ]
     return ToolResult(
-        content=result.render(), structured_content=result.model_dump(mode="json")
+        content=result.render(), structured_content=with_table(result, columns, rows)
     )

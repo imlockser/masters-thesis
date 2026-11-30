@@ -26,6 +26,7 @@ export default defineConfig({
     proxy: {
       '/rpc': backendUrl,
       '/agent/': backendUrl,
+      '/solar/': backendUrl,
     },
   },
 })

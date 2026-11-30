@@ -8,25 +8,23 @@ import (
 	"time"
 
 	"github.com/dbos-inc/dbos-transact-golang/dbos"
-
-	"masters-thesis/backend/internal/storage"
 )
 
 var ErrWorkflowFailed = errors.New("agent workflow failed")
 
 type Request struct {
-	RunID            string               `json:"run_id"`
-	MemoryGrantNonce string               `json:"memory_grant_nonce"`
-	UserID           string               `json:"user_id"`
-	ChatID           string               `json:"chat_id"`
-	Messages         []storage.LLMMessage `json:"messages"`
-	MemoryVersion    int64                `json:"memory_version"`
+	Query          string
+	History        []json.RawMessage
+	ConversationID string
+	RunNumber      int64
 }
 
 type Result struct {
-	ChatID    string               `json:"chat_id"`
-	Messages  []storage.LLMMessage `json:"messages"`
-	Artifacts json.RawMessage      `json:"artifacts"`
+	Kind        string            `json:"kind"`
+	Output      []json.RawMessage `json:"output"`
+	Usage       json.RawMessage   `json:"usage"`
+	Rounds      int               `json:"rounds"`
+	DurationSec float64           `json:"duration_sec"`
 }
 
 type Queue interface {
@@ -56,15 +54,15 @@ func (q *DBOSQueue) Close() error {
 }
 
 func (q *DBOSQueue) Enqueue(ctx context.Context, runID string, request Request) error {
-	_, err := dbos.Enqueue[Result](dbos.From(q.client, ctx), "agent", "agent_request",
-		dbos.PortableWorkflowArgs{PositionalArgs: []any{request}},
+	_, err := dbos.Enqueue[Result](dbos.From(q.client, ctx), "agent", "agent_workflow",
+		dbos.PortableWorkflowArgs{PositionalArgs: []any{request.Query, request.History, request.ConversationID, request.RunNumber}},
 		dbos.WithEnqueueWorkflowID(runID),
 	)
 	return err
 }
 
 func (q *DBOSQueue) Events(ctx context.Context, runID string) (<-chan dbos.StreamValue[json.RawMessage], error) {
-	return dbos.ReadStreamAsync[json.RawMessage](dbos.From(q.client, ctx), runID, "events")
+	return dbos.ReadStreamAsync[json.RawMessage](dbos.From(q.client, ctx), runID, "agent_events")
 }
 
 func (q *DBOSQueue) Result(ctx context.Context, runID string) (Result, error) {

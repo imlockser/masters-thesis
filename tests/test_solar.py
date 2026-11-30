@@ -690,6 +690,13 @@ def test_mcp_text_and_structured_output_are_separate(tmp_path, release, monkeypa
             assert result.structured_content is not None
             assert "warnings" not in result.structured_content["metadata"]
             assert result.structured_content["total_energy_mwh"] == 1053.0
+            assert result.structured_content["table"]["data"] == [
+                {
+                    "timestamp": release.hours[0].interval_start.isoformat(),
+                    "generation_mw": 1053.0,
+                    "energy_mwh": 1053.0,
+                }
+            ]
             assert result.structured_content["metadata"]["source_run_id"] == "test-run"
             invalid = await client.call_tool(
                 "forecast_solar_generation",

@@ -44,6 +44,22 @@ def test_server_registers_solar_forecast():
                 "get_electricity_prices",
                 "get_generation_mix",
                 "find_best_solar_window",
+                "forecast_solar_irradiance",
+                "get_european_solar_generation",
+            }
+            assert {
+                tool.name: tool.meta["artifact_output"]
+                for tool in tools
+                if tool.meta and "artifact_output" in tool.meta
+            } == {
+                name: {"kind": "table", "path": "/table"}
+                for name in (
+                    "forecast_solar_generation",
+                    "get_electricity_prices",
+                    "get_generation_mix",
+                    "forecast_solar_irradiance",
+                    "get_european_solar_generation",
+                )
             }
             descriptions = {tool.name: tool.description or "" for tool in tools}
             assert "2018-10-01" in descriptions["get_electricity_prices"]

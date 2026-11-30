@@ -15,6 +15,12 @@ RPC and SSE requests through ZITADEL token introspection.
 The [documentation index](docs/index.md) links to component descriptions and
 setup instructions.
 
+## Local development
+
+Configure the ignored files in `env/` and start Docker Compose separately. Run
+`./dev.sh` from the repository root to launch the application services. Open `http://127.0.0.1:5173`. See [Infrastructure](docs/infrastructure.md)
+for local service setup.
+
 ## Stack
 
 Python for data, ML, MCP, and the ReAct agent; Go for the backend; PostgreSQL for

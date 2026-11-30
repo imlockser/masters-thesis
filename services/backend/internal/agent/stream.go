@@ -63,10 +63,26 @@ func (s *Service) Stream(w http.ResponseWriter, r *http.Request) {
 
 	heartbeat := time.NewTicker(15 * time.Second)
 	defer heartbeat.Stop()
-	nextSequence := 0
+	offset := 0
+	var failure json.RawMessage
 	streamError := func() {
-		fmt.Fprint(w, "event: stream_error\ndata: {\"type\":\"stream_error\",\"error\":\"Agent stream unavailable; reconnect to resume.\"}\n\n")
+		fmt.Fprint(w, "event: stream_error\ndata: {\"kind\":\"stream_error\",\"message\":\"Agent stream unavailable; reconnect to resume.\"}\n\n")
 		controller.Flush()
+	}
+	emit := func(kind string, data json.RawMessage) error {
+		id := offset
+		offset++
+		if id <= lastID {
+			return nil
+		}
+		compact, err := json.Marshal(data)
+		if err != nil {
+			return err
+		}
+		if _, err := fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", id, kind, compact); err != nil {
+			return err
+		}
+		return controller.Flush()
 	}
 	for {
 		select {
@@ -84,48 +100,50 @@ func (s *Service) Stream(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if !open || value.Closed {
-				if err := s.finalize(ctx, run); err != nil {
-					streamError()
-					return
+				if run.State == "pending" {
+					if err := s.finalize(ctx, run); err != nil {
+						streamError()
+						return
+					}
+					run, err = s.store.GetRun(ctx, run.ID, userID)
+					if err != nil {
+						streamError()
+						return
+					}
 				}
-				if nextSequence > lastID {
-					fmt.Fprintf(w, "id: %d\nevent: run_failed\ndata: {\"sequence\":%d,\"type\":\"run_failed\",\"error\":\"MissingTerminalEvent\"}\n\n", nextSequence, nextSequence)
-					controller.Flush()
+				if run.State == "completed" && len(run.Result) > 0 {
+					_ = emit("done", run.Result)
+				} else if len(failure) > 0 {
+					_ = emit("failed", failure)
+				} else {
+					message := run.Error
+					if message == "" {
+						message = "MissingAgentResult"
+					}
+					data, _ := json.Marshal(map[string]string{"kind": "failed", "message": message})
+					_ = emit("failed", data)
 				}
 				return
 			}
 
 			var event struct {
-				Sequence int    `json:"sequence"`
-				Type     string `json:"type"`
+				Kind string `json:"kind"`
 			}
-			if json.Unmarshal(value.Value, &event) != nil || event.Sequence != nextSequence || event.Type == "" {
+			if json.Unmarshal(value.Value, &event) != nil {
 				streamError()
 				return
 			}
-			nextSequence++
-			terminal := event.Type == "run_completed" || event.Type == "run_failed"
-			if terminal {
-				if err := s.finalize(ctx, run); err != nil {
-					streamError()
-					return
-				}
-				stored, err := s.store.GetRun(ctx, run.ID, run.Payload.UserID)
-				if err != nil {
-					streamError()
-					return
-				}
-				if stored.State == "failed" && event.Type == "run_completed" {
-					event.Type = "run_failed"
-					value.Value, _ = json.Marshal(map[string]any{"sequence": event.Sequence, "type": event.Type, "error": stored.Error})
-				}
+			switch event.Kind {
+			case "round_started", "thinking", "answer", "tool_call":
+			case "failed":
+				// Wait for persistence before the client reloads the chat.
+				failure = value.Value
+				continue
+			default:
+				streamError()
+				return
 			}
-			if event.Sequence > lastID {
-				if _, err := fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", event.Sequence, event.Type, value.Value); err != nil || controller.Flush() != nil {
-					return
-				}
-			}
-			if terminal {
+			if err := emit(event.Kind, value.Value); err != nil {
 				return
 			}
 		}

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { listenToRun } from '../api/events'
+import { isTerminal, listenToRun } from '../api/events'
 import { useRpc, RpcError } from '../api/rpc'
 import type { Chat, ChatDetails } from '../api/types'
 import { useAccessToken } from '../auth/useAccessToken'
@@ -12,9 +12,6 @@ interface Submission {
   content: string
   created_chat?: Chat
 }
-
-const failedRun =
-  'The agent could not complete this request. You can send another message.'
 
 export function chatTitle(content: string): string {
   const title = content.trim().replace(/\s+/g, ' ')
@@ -33,6 +30,7 @@ export function useChat() {
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [chat, setChat] = useState<ChatDetails | null>(null)
   const [run, setRun] = useState<RunState | null>(null)
+  const [archivedRuns, setArchivedRuns] = useState<Record<number, RunState>>({})
   const [loadingList, setLoadingList] = useState(true)
   const [loadingChat, setLoadingChat] = useState(false)
   const [sending, setSending] = useState(false)
@@ -50,6 +48,7 @@ export function useChat() {
     setSelectedId(id)
     setChat(null)
     setRun(null)
+    setArchivedRuns({})
     setError(null)
     setSending(false)
     setLoadingChat(!!id)
@@ -61,7 +60,7 @@ export function useChat() {
   }, [rpc])
 
   const loadChat = useCallback(
-    async (id: string, signal?: AbortSignal, failure?: string) => {
+    async (id: string, signal?: AbortSignal, keepRun = false) => {
       const version = ++loadVersion.current
       const current = () =>
         selected.current === id &&
@@ -97,8 +96,8 @@ export function useChat() {
         if (!current()) return
 
         setChat(details)
-        setRun(active)
-        setError(failure ?? null)
+        if (!keepRun || active) setRun(active)
+        setError(null)
       } catch (cause) {
         if (current())
           setError(
@@ -142,9 +141,10 @@ export function useChat() {
 
   const runId = run?.id
   const runUrl = run?.url
+  const streamActive = run?.phase === 'waiting' || run?.phase === 'running'
 
   useEffect(() => {
-    if (!runId || !runUrl || !selectedId) return
+    if (!streamActive || !runId || !runUrl || !selectedId) return
 
     return listenToRun(
       runUrl,
@@ -154,21 +154,22 @@ export function useChat() {
         setRun((previous) =>
           previous?.id === runId ? applyEvent(previous, event) : previous,
         )
-        if (event.type === 'run_completed' || event.type === 'run_failed') {
+        if (isTerminal(event)) {
           setLoadingChat(true)
-          void loadChat(
-            selectedId,
-            undefined,
-            event.type === 'run_failed' ? failedRun : undefined,
-          )
+          void loadChat(selectedId, undefined, true)
         }
       },
-      undefined,
+      (connection) => {
+        if (selected.current === selectedId)
+          setRun((previous) => previous?.id === runId ? { ...previous, connection } : previous)
+      },
       (message) => {
-        if (selected.current === selectedId) setError(message)
+        if (selected.current !== selectedId) return
+        setRun((previous) => previous?.id === runId ? { ...previous, phase: 'failed' } : previous)
+        setError(message)
       },
     )
-  }, [runId, runUrl, selectedId, loadChat, getAccessToken])
+  }, [streamActive, runId, runUrl, selectedId, loadChat, getAccessToken])
 
   async function submit(pending: Submission): Promise<boolean> {
     const sourceChat = selected.current
@@ -224,6 +225,9 @@ export function useChat() {
           ],
         }
       })
+      const last = chat?.messages.at(-1)
+      if (run?.phase === 'completed' && last?.role === 'assistant' && chat?.id === pending.chat_id)
+        setArchivedRuns((previous) => ({ ...previous, [last.id]: run }))
       setRun(startRun(started.run_id, started.events_url))
       return true
     } catch (cause) {
@@ -302,13 +306,13 @@ export function useChat() {
   const busy =
     sending ||
     loadingChat ||
-    run?.phase === 'waiting' ||
-    run?.phase === 'running'
+    streamActive
 
   return {
     chats,
     chat,
     run,
+    archivedRuns,
     selectedId,
     loadingList,
     loadingChat,

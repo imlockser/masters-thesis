@@ -54,9 +54,9 @@ class EnergyPoint(BaseModel):
 class EnergyResponse(BaseModel):
     schema_version: Literal["2.0"]
     endpoint: Endpoint
-    country: Literal["de"]
+    country: str
     bidding_zone: str | None = None
-    timezone: Literal["Europe/Berlin"]
+    timezone: str
     unit: str
     interval_minutes: Annotated[int, Field(strict=True, gt=0, le=1440)]
     generated_at: AwareDatetime
@@ -189,7 +189,7 @@ class EnergyChartsProvider:
     def __init__(self) -> None:
         self._client: httpx.AsyncClient | None = None
         self._cache: dict[
-            tuple[Endpoint, date, date], tuple[float, datetime, EnergyResponse]
+            tuple[Endpoint, str, date, date], tuple[float, datetime, EnergyResponse]
         ] = {}
         self._locks: dict[Endpoint, asyncio.Lock] = {}
         self._next_request: dict[Endpoint, float] = {}
@@ -225,18 +225,39 @@ class EnergyChartsProvider:
             "public_power", EnergyWindow(start_time=start_time, end_time=end_time)
         )
 
-    async def _read(self, endpoint: Endpoint, window: EnergyWindow) -> EnergyData:
+    async def solar_generation(
+        self, country: str, start_time: datetime, end_time: datetime
+    ) -> EnergyData:
+        return await self._read(
+            "public_power",
+            EnergyWindow(start_time=start_time, end_time=end_time),
+            country,
+        )
+
+    async def _read(
+        self, endpoint: Endpoint, window: EnergyWindow, country: str = "de"
+    ) -> EnergyData:
         client = self.client
-        first = window.start_time.astimezone(BERLIN).date()
-        last = (window.end_time - timedelta(microseconds=1)).astimezone(BERLIN).date()
+        zone = BERLIN if country == "de" else UTC
+        first = window.start_time.astimezone(zone).date()
+        last = (window.end_time - timedelta(microseconds=1)).astimezone(zone).date()
 
         async with self._locks[endpoint]:
             now = monotonic()
             self._cache = {
                 key: entry for key, entry in self._cache.items() if entry[0] > now
             }
-            for (kind, left, right), (_, retrieved, response) in self._cache.items():
-                if kind == endpoint and left <= first and last <= right:
+            for (kind, region, left, right), (
+                _,
+                retrieved,
+                response,
+            ) in self._cache.items():
+                if (
+                    kind == endpoint
+                    and region == country
+                    and left <= first
+                    and last <= right
+                ):
                     return self._select(response, window, retrieved, cached=True)
 
             delay = self._next_request.get(endpoint, now) - now
@@ -249,8 +270,13 @@ class EnergyChartsProvider:
             self._next_request[endpoint] = monotonic() + 31
 
             params = {"start": first.isoformat(), "end": last.isoformat()}
+            if country != "de":
+                params = {
+                    "start": f"{first.isoformat()}T00:00:00Z",
+                    "end": f"{last.isoformat()}T23:59:59Z",
+                }
             params.update(
-                {"bzn": "DE-LU"} if endpoint == "price" else {"country": "de"}
+                {"bzn": "DE-LU"} if endpoint == "price" else {"country": country}
             )
             try:
                 http_response = await client.get(f"/v2/{endpoint}", params=params)
@@ -263,7 +289,7 @@ class EnergyChartsProvider:
                             seconds = (
                                 parsedate_to_datetime(retry) - datetime.now(UTC)
                             ).total_seconds()
-                        except (TypeError, ValueError, OverflowError):
+                        except TypeError, ValueError, OverflowError:
                             seconds = 60
                     seconds = max(31, seconds) if isfinite(seconds) else 60
                     self._next_request[endpoint] = monotonic() + seconds
@@ -279,7 +305,8 @@ class EnergyChartsProvider:
             response = EnergyResponse.model_validate(http_response.json())
             expected_unit = "EUR/MWh" if endpoint == "price" else "MW"
             if (
-                response.endpoint != endpoint
+                response.country != country
+                or response.endpoint != endpoint
                 or response.unit.replace(" ", "") != expected_unit
                 or (endpoint == "price" and response.bidding_zone != "DE-LU")
             ):
@@ -292,7 +319,7 @@ class EnergyChartsProvider:
             retrieved = datetime.now(UTC)
             ttl = (
                 86400
-                if last < retrieved.astimezone(BERLIN).date()
+                if last < retrieved.astimezone(zone).date()
                 else (3600 if endpoint == "price" else 600)
             )
             if endpoint == "price" and any(
@@ -312,7 +339,7 @@ class EnergyChartsProvider:
                 ttl = 60
             if len(self._cache) >= 32:
                 self._cache.pop(next(iter(self._cache)))
-            self._cache[endpoint, first, last] = (
+            self._cache[endpoint, country, first, last] = (
                 monotonic() + ttl,
                 retrieved,
                 response,

@@ -36,6 +36,9 @@ services:
         condition: service_healthy
     env_file:
       - ./env/litellm.env
+    volumes:
+      - ./litellm.yaml:/app/thesis-config.yaml:ro
+    command: ["--port", "4000", "--config", "/app/thesis-config.yaml"]
 
   seaweedfs:
     image: chrislusf/seaweedfs:4.48

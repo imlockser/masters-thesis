@@ -1,11 +1,17 @@
 package agent
 
 import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
+
+	"github.com/google/uuid"
 
 	"masters-thesis/backend/internal/storage"
 )
@@ -18,13 +24,13 @@ func (s *Service) SaveRunMemory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var request struct {
-		RunID           string `json:"run_id"`
-		Summary         string `json:"summary"`
-		ExpectedVersion *int64 `json:"expected_version"`
+		RunID   string `json:"run_id"`
+		StepID  int64  `json:"step_id"`
+		Summary string `json:"summary"`
 	}
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&request); err != nil || request.ExpectedVersion == nil {
+	if err := decoder.Decode(&request); err != nil || uuid.Validate(request.RunID) != nil || request.StepID < 1 {
 		http.Error(w, "Invalid memory callback", http.StatusBadRequest)
 		return
 	}
@@ -32,8 +38,15 @@ func (s *Service) SaveRunMemory(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Invalid memory callback", http.StatusBadRequest)
 		return
 	}
-	memory, err := s.store.SaveRunMemory(r.Context(), request.RunID,
-		strings.TrimPrefix(headers[0], "Bearer "), request.Summary, *request.ExpectedVersion)
+	token, decodeErr := hex.DecodeString(strings.TrimPrefix(headers[0], "Bearer "))
+	mac := hmac.New(sha256.New, s.workerKey)
+	fmt.Fprintf(mac, "%s:%d", request.RunID, request.StepID)
+	if decodeErr != nil || len(s.workerKey) != 32 || !hmac.Equal(token, mac.Sum(nil)) {
+		w.Header().Set("WWW-Authenticate", "Bearer")
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return
+	}
+	memory, err := s.store.SaveAgentMemory(r.Context(), request.RunID, request.StepID, request.Summary)
 	switch {
 	case errors.Is(err, storage.ErrRunMemoryGrant):
 		w.Header().Set("WWW-Authenticate", "Bearer")

@@ -17,25 +17,24 @@ import (
 const HistoryTurns = 5
 
 type RunPayload struct {
-	UserID        string       `json:"user_id"`
-	Messages      []LLMMessage `json:"messages"`
-	MemorySummary string       `json:"memory_summary"`
-	MemoryVersion int64        `json:"memory_version"`
+	UserID        string            `json:"user_id"`
+	Messages      []LLMMessage      `json:"messages"`
+	History       []json.RawMessage `json:"history"`
+	MemorySummary string            `json:"memory_summary"`
+	MemoryVersion int64             `json:"memory_version"`
 }
 
 type AgentRun struct {
-	MemoryGrantNonce     string          `json:"-"`
-	MemoryGrantHash      []byte          `json:"-"`
-	MemoryGrantExpiresAt *time.Time      `json:"-"`
-	ID                   string          `gorm:"type:uuid;primaryKey" json:"id"`
-	ChatID               string          `json:"chat_id"`
-	UserMessageID        int64           `json:"user_message_id"`
-	State                string          `gorm:"default:pending" json:"state"`
-	Payload              RunPayload      `gorm:"type:jsonb;serializer:json" json:"-"`
-	Artifacts            json.RawMessage `gorm:"type:jsonb;default:'[]'" json:"artifacts"`
-	Error                string          `json:"error,omitempty"`
-	CreatedAt            time.Time       `gorm:"default:CURRENT_TIMESTAMP" json:"created_at"`
-	CompletedAt          *time.Time      `json:"completed_at,omitempty"`
+	ID            string          `gorm:"type:uuid;primaryKey" json:"id"`
+	ChatID        string          `json:"chat_id"`
+	UserMessageID int64           `json:"user_message_id"`
+	State         string          `gorm:"default:pending" json:"state"`
+	Payload       RunPayload      `gorm:"type:jsonb;serializer:json" json:"-"`
+	Artifacts     json.RawMessage `gorm:"type:jsonb;default:'[]'" json:"artifacts"`
+	Result        json.RawMessage `gorm:"type:jsonb" json:"result,omitempty"`
+	Error         string          `json:"error,omitempty"`
+	CreatedAt     time.Time       `gorm:"default:CURRENT_TIMESTAMP" json:"created_at"`
+	CompletedAt   *time.Time      `json:"completed_at,omitempty"`
 }
 
 func (s *Store) PrepareRun(ctx context.Context, requestID, chatID, userID, content string) (AgentRun, error) {
@@ -85,6 +84,10 @@ func (s *Store) PrepareRun(ctx context.Context, requestID, chatID, userID, conte
 		if err != nil {
 			return err
 		}
+		items, err := responseHistory(tx, chatID)
+		if err != nil {
+			return err
+		}
 		memory, err := store.GetUserMemory(ctx, userID)
 		if err != nil {
 			return err
@@ -100,6 +103,7 @@ func (s *Store) PrepareRun(ctx context.Context, requestID, chatID, userID, conte
 			Payload: RunPayload{
 				UserID: userID, MemorySummary: memory.Summary, MemoryVersion: memory.Version,
 				Messages: append(history, LLMMessage{Role: "user", MessageContent: message.Payload}),
+				History:  items,
 			},
 		}
 		return tx.Create(&run).Error
@@ -130,6 +134,19 @@ func (s *Store) PendingRuns(ctx context.Context) ([]AgentRun, error) {
 }
 
 func (s *Store) FinishRun(ctx context.Context, runID string, messages []LLMMessage, artifacts json.RawMessage, failure string) error {
+	return s.finishRun(ctx, runID, messages, artifacts, nil, failure)
+}
+
+func (s *Store) FinishAgentRun(ctx context.Context, runID, answer string, result json.RawMessage) error {
+	var messages []LLMMessage
+	if strings.TrimSpace(answer) != "" {
+		content, _ := json.Marshal(answer)
+		messages = []LLMMessage{{Role: "assistant", MessageContent: MessageContent{Content: content}}}
+	}
+	return s.finishRun(ctx, runID, messages, nil, result, "")
+}
+
+func (s *Store) finishRun(ctx context.Context, runID string, messages []LLMMessage, artifacts, result json.RawMessage, failure string) error {
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var run AgentRun
 		if err := tx.Where("id = ?", runID).First(&run).Error; err != nil {
@@ -154,7 +171,7 @@ func (s *Store) FinishRun(ctx context.Context, runID string, messages []LLMMessa
 					return fmt.Errorf("%w: artifacts must be a JSON array", ErrInvalidInput)
 				}
 			}
-			if len(messages) == 0 || messages[len(messages)-1].Role != "assistant" || len(messages[len(messages)-1].ToolCalls) != 0 {
+			if result == nil && (len(messages) == 0 || messages[len(messages)-1].Role != "assistant" || len(messages[len(messages)-1].ToolCalls) != 0) {
 				return fmt.Errorf("%w: agent result must end with a final assistant message", ErrInvalidOrder)
 			}
 			var turn []Message
@@ -185,8 +202,32 @@ func (s *Store) FinishRun(ctx context.Context, runID string, messages []LLMMessa
 		if len(artifacts) == 0 {
 			artifacts = json.RawMessage(`[]`)
 		}
-		return tx.Model(&run).Updates(map[string]any{
+		updates := map[string]any{
 			"state": state, "error": failure, "artifacts": artifacts, "completed_at": time.Now().UTC(),
-		}).Error
+		}
+		if result != nil {
+			updates["result"] = result
+		}
+		return tx.Model(&run).Updates(updates).Error
 	})
+}
+
+func responseHistory(tx *gorm.DB, chatID string) ([]json.RawMessage, error) {
+	var runs []AgentRun
+	if err := tx.Select("result").Where("chat_id = ? AND state = 'completed' AND result IS NOT NULL", chatID).
+		Order("user_message_id DESC").Limit(HistoryTurns).Find(&runs).Error; err != nil {
+		return nil, err
+	}
+
+	var history []json.RawMessage
+	for i := len(runs) - 1; i >= 0; i-- {
+		var result struct {
+			Output []json.RawMessage `json:"output"`
+		}
+		if err := json.Unmarshal(runs[i].Result, &result); err != nil {
+			return nil, fmt.Errorf("invalid saved agent result: %w", err)
+		}
+		history = append(history, result.Output...)
+	}
+	return history, nil
 }

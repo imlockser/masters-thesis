@@ -3,10 +3,11 @@ name = "masters-thesis"
 version = "0.1.0"
 description = "Agent-based conversational system for forecasting electricity generation in Germany."
 readme = "README.md"
-requires-python = ">=3.13"
+requires-python = ">=3.14"
 dependencies = [
-    "dbos>=3.3.0",
-    "fastmcp>=4.1.1",
+    "boto3>=1.44.9",
+    "dbos>=3.6.0",
+    "fastmcp>=4.2.3",
     "holidays>=0.106",
     "httpx>=0.28.1",
     "lightgbm>=4.7.0",
@@ -14,7 +15,7 @@ dependencies = [
     "mlflow==3.17.1",
     "numpy>=2.5.4",
     "open-mastr>=1.0.0",
-    "openai>=3.35.1",
+    "openai>=3.57.0",
     "pandas>=3.0.6",
     "pvlib>=0.16.1",
     "pyarrow>=24,<26",

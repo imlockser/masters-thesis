@@ -16,6 +16,7 @@ vi.mock('antd', async (original) => ({
     message: { error: captured.error }, modal: { confirm: captured.confirm },
   }) },
 }))
+vi.mock('../auth/useAccessToken', () => ({ useAccessToken: () => () => 'test-token' }))
 vi.mock('./useChat', () => ({ useChat: () => ({
   chats: [], selectedId: null, chat: null, run: null, loadingList: false,
   deleteChat: captured.deleteChat, deleteAllChats: captured.deleteAllChats,

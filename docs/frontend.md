@@ -1,8 +1,8 @@
 # Frontend
 
 The root `frontend/` directory contains a React/TypeScript application using Vite,
-pnpm, and Ant Design. A sidebar manages chats; the main view shows conversation
-history, tool activity, and streamed assistant responses. The interface uses
+pnpm, and Ant Design. The chat sidebar sits to the left of the conversation.
+The artifact sidebar on the right shows tables and Vega-Lite charts. The interface uses
 English, with UTC time context for forecasts.
 
 | Module under `frontend/src` | Responsibility |
@@ -14,7 +14,8 @@ English, with UTC time context for forecasts.
 | `api/rpc.ts` | Typed JSON-RPC calls, current OIDC access token, and backend error handling. |
 | `api/events.ts` | Fetch-based SSE, bearer headers, event decoding, resume cursor, reconnect, and cancellation. |
 | `chat/useChat.ts` | Chat selection, CRUD, request submission, context recovery, and stream lifecycle. |
-| `chat/run.ts` | Ordered, duplicate-resistant event application to one run's temporary messages. |
+| `chat/run.ts` | SSE cursor, round attempts, text deltas, tool activity, and final answer. |
+| `chat/useArtifacts.ts`, `Artifacts.tsx`, `VegaChart.tsx` | Authenticated artifact reads, cards, table viewer, and responsive charts. |
 | `chat/ChatPage.tsx` | Page layout, dialogs, composer, and loading/error states. |
 | `chat/ChatSidebar.tsx`, `MessageList.tsx`, `MessageInput.tsx` | Chat controls, conversation/tool rendering, and keyboard input. |
 | `chat/UserMenu.tsx` | OIDC profile display, theme switching, bulk chat deletion, and OIDC logout in the sidebar footer. |
@@ -39,17 +40,11 @@ Only `VITE_` settings are exposed to the browser. Access tokens are obtained at
 runtime, never configured in env files. Vite's automatic dotenv loading is
 disabled; configuration is kept in the repository's root `env/` directory.
 
-Start PostgreSQL and the application dependencies, the
-[MCP service](mcp.md), the [agent worker](agent-runtime.md#local-startup), and the
-[Go backend](backend.md#json-rpc). The worker initializes DBOS before the backend
-connects. Configure an actual LiteLLM model and API key in `env/agent.env` for live
-agent answers; application setup alone does not register an LLM in the gateway.
-
-From the repository root:
+Start Compose independently. With the local environment files configured, run
+the application launcher from the repository root.
 
 ```sh
-pnpm --dir frontend install
-pnpm --dir frontend dev
+./dev.sh
 ```
 
 Open `http://127.0.0.1:5173`. Vite proxies `/rpc` and `/agent/` to the backend,
@@ -94,6 +89,8 @@ not support custom Authorization headers and is not used by the frontend.
 
 ## Conversation flow
 
+The chat consumes native harness events from the Go [Agent API](agent-api.md).
+
 `ListChats` populates the sidebar. The home page opens on every page load.
 The sidebar's New chat button opens an unsaved draft. The empty
 conversation places the welcome heading above a row of four example prompts,
@@ -112,7 +109,7 @@ titles longer than 80 Unicode characters are shortened with an ellipsis,
 preferring a word boundary. Manually assigned titles and later messages do not
 trigger automatic renaming.
 
-The account menu switches between themes based on Catppuccin Latte and Macchiato.
+The account menu switches between the light and dark studio palettes.
 The browser remembers the selection under `energy-assistant:theme`, defaulting
 to light. `App.tsx` applies the theme to Ant Design and matches the document
 background to the conversation canvas. `index.css` styles the sidebar,
@@ -120,13 +117,11 @@ conversation, and composer.
 
 `GetChat` loads the complete stored history. Its neutral loading indicator appears
 only after 300 ms, keeping fast chat switches free of spinner flashes.
-User/assistant text forms the main
-conversation. Assistant function calls have collapsible text results and running,
-done, or error status. The results use the same reading size and line height as
-the conversation text. Markdown and tables use react-markdown and remark-gfm;
-text newlines and `<br>` line breaks are rendered explicitly; other raw HTML is
-not rendered. Code spans and fenced code preserve their original content.
-Structured artifacts are not displayed as JSON.
+User and assistant text form the conversation. The activity panel opens while
+the agent streams Thinking and tool results, then collapses when the turn
+ends. Long results show two lines and expand on demand. Markdown and tables use
+react-markdown and remark-gfm. The renderer preserves line breaks and skips raw
+HTML. Completed activity stays in the open chat for the current visit.
 Wide Markdown tables scroll horizontally inside a keyboard-focusable container
 without widening the conversation. Cells use tabular numerals and preserve Markdown
 column alignment. They are limited to 20rem and wrap long text. Cell line breaks
@@ -142,23 +137,33 @@ composer and appends it. Open dialogs and menus, keyboard shortcuts, and IME
 composition are left alone. Space and Enter do not activate an empty composer.
 With text present, Enter sends and Shift+Enter inserts a newline.
 
-Each generation has a separate message keyed by `(run_id, message_index)`.
-Text deltas append to that message; completed messages replace provisional text.
-The index addresses the queued agent context, not the full displayed history.
-Already processed `sequence` values are ignored. Text is displayed as received,
-without a simulated typing timer. Automatic scrolling follows new output only
-while the reader stays near the bottom.
+The run reducer appends text as it arrives, keyed by round and attempt. A new
+attempt for the same round replaces its provisional text. Processed SSE IDs
+and duplicate tool calls are ignored. Automatic scrolling follows output while
+the reader stays near the bottom.
 
-On `run_completed` or `run_failed`, the stream closes and `GetChat` replaces the
-temporary view with persisted messages. Failures are shown in a readable error
-banner. The backend independently stores results; closing or switching the UI
-does not cancel the workflow.
+The terminal `done` frame supplies the final answer, and `GetChat` confirms the
+persisted messages. A terminal `failed` frame displays an error below the turn.
+Switching chats or closing the UI leaves the workflow running.
+
+## Artifacts
+
+The artifact panel reloads its list when a tool finishes and when the run ends.
+It reads saved artifacts through the authenticated [Agent API](agent-api.md).
+Both sidebars use 272 px on desktop. On smaller screens, each sidebar has a
+drawer.
+
+A Markdown image with source `chart:rN_aN` renders the stored Vega-Lite chart
+inline. The right sidebar shows a preview, and both locations open the chart
+viewer. The renderer uses rows from the referenced table and the current color
+palette. Vega receives only inline data and uses a loader that rejects network
+access. Tables open in a paginated viewer.
 
 ## Recovery
 
 The SSE client reconnects after three seconds on network errors, HTTP 5xx,
 `stream_error`, or EOF before a terminal event. `Last-Event-ID` contains the last
-accepted sequence, including zero; incomplete frames are discarded and replayed
+accepted SSE ID, including zero; incomplete frames are discarded and replayed
 events are ignored. UTF-8 decoding spans network chunks, and the reader supports
 LF/CRLF/CR lines, multiline data, and heartbeat comments.
 
@@ -199,3 +204,18 @@ uses the Bearer scheme. Send a message and inspect the same header on
 should carry Authorization and Last-Event-ID. After OIDC renews the token, new
 requests and reconnects should use its current value. Do not copy token values
 into logs or screenshots. No RPC or SSE calls should run before sign-in completes.
+
+
+## Dashboard and PDFs
+
+The workspace navigation switches between Chat and Dashboard. The dashboard
+shows published grid solar generation by Energy-Charts reporting area and
+forecast horizontal irradiation at selected European cities from Open-Meteo.
+Seven-day totals require every interval across seven completed UTC days.
+Missing intervals are excluded from daily totals and coverage is shown.
+Open-Meteo values represent solar resource per square metre.
+
+Dashboard PDF export includes the chosen reporting area, data coverage, source
+links and charts. Each completed chat answer offers its own PDF export with
+Markdown text, tables and the saved Vega-Lite charts referenced in the answer.
+PDF pages use an A4 report layout with embedded text and vector charts.

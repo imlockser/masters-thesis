@@ -60,7 +60,7 @@ func startWorker(t *testing.T, databaseURL, backendURL string) *exec.Cmd {
 	if err != nil {
 		t.Fatal(err)
 	}
-	command := exec.Command("uv", "run", "python", filepath.Join(root, "tests/fixtures/agent_worker.py"))
+	command := exec.Command("uv", "run", "--no-sync", "python", filepath.Join(root, "tests/fixtures/agent_worker.py"))
 	command.Dir = root
 	command.Env = append(os.Environ(), "PYTHONPATH="+root, "TEST_DBOS_DATABASE_URL="+databaseURL, "TEST_BACKEND_RPC_URL="+backendURL+"/rpc")
 	logFile, err := os.CreateTemp(t.TempDir(), "worker-*.log")
@@ -295,7 +295,7 @@ func TestPythonAgentQueueAndHTTPStream(t *testing.T) {
 		if strings.HasPrefix(line, "id: ") {
 			lastID, _ = strconv.Atoi(strings.TrimPrefix(line, "id: "))
 		}
-		if strings.HasPrefix(line, "data: ") && strings.Contains(line, `"type":"text_delta"`) {
+		if strings.HasPrefix(line, "data: ") && strings.Contains(line, `"kind":"thinking"`) {
 			break
 		}
 	}
@@ -310,20 +310,17 @@ func TestPythonAgentQueueAndHTTPStream(t *testing.T) {
 		t.Fatal(err)
 	}
 	run = waitRun(t, store, started.RunID, chat.UserID)
-	var artifacts []struct {
-		Data struct {
-			Total float64 `json:"total_energy_mwh"`
-		} `json:"data"`
+	var result agent.Result
+	if json.Unmarshal(run.Result, &result) != nil || run.State != "completed" || result.Kind != "done" || len(result.Output) != 4 {
+		t.Fatalf("Disconnected SSE prevented native result persistence: %+v", run)
 	}
-	if json.Unmarshal(run.Artifacts, &artifacts) != nil || run.State != "completed" || len(artifacts) != 1 || artifacts[0].Data.Total != 42 {
-		t.Fatalf("Disconnected SSE prevented persistence: %+v", run)
+	if !strings.Contains(string(result.Output[2]), `"function_call_output"`) {
+		t.Fatalf("Native output did not keep the tool result: %s", result.Output[2])
 	}
 	history, err := store.GetHistory(ctx, chat.ID, chat.UserID, 1)
-	if err != nil || len(history) != 4 || history[1].Role != "assistant" || history[2].Role != "tool" || len(history[1].ToolCalls) != 1 {
-		t.Fatalf("Tool turn was not persisted in LLM order: %+v, %v", history, err)
-	}
-	if strings.Contains(string(history[2].Content), "total_energy_mwh") {
-		t.Fatal("Structured artifact leaked into LLM history")
+	if err != nil || len(history) != 2 || history[1].Role != "assistant" ||
+		!strings.Contains(string(history[1].Content), "42 MWh") {
+		t.Fatalf("Final answer was not persisted: %+v, %v", history, err)
 	}
 
 	request, _ := http.NewRequest(http.MethodGet, server.URL+started.EventsURL, nil)
@@ -335,7 +332,7 @@ func TestPythonAgentQueueAndHTTPStream(t *testing.T) {
 	}
 	body, err := io.ReadAll(response.Body)
 	response.Body.Close()
-	if err != nil || !strings.Contains(string(body), "event: run_completed") || strings.Contains(string(body), "event: run_started") {
+	if err != nil || !strings.Contains(string(body), "event: done") || !strings.Contains(string(body), "event: tool_call") {
 		t.Fatalf("SSE resume failed: %s, %v", body, err)
 	}
 	for _, line := range strings.Split(string(body), "\n") {
@@ -398,6 +395,9 @@ func TestPythonAgentQueueAndHTTPStream(t *testing.T) {
 		if content == "fail" {
 			expected = "failed"
 		}
+		if len(run.Payload.History) < 4 || !strings.Contains(string(run.Payload.History[1]), `"function_call"`) {
+			t.Fatalf("Stored native history is incomplete: %s", run.Payload.History)
+		}
 		if run.State != expected {
 			t.Fatalf("Expected %s for %s, got %s", expected, content, run.State)
 		}
@@ -455,7 +455,7 @@ func TestPythonAgentQueueAndHTTPStream(t *testing.T) {
 		scanner := bufio.NewScanner(response.Body)
 		live := false
 		for scanner.Scan() {
-			if strings.Contains(scanner.Text(), `"type":"text_delta"`) {
+			if strings.Contains(scanner.Text(), `"kind":"thinking"`) {
 				live = true
 				break
 			}

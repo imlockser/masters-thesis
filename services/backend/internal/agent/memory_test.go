@@ -13,9 +13,9 @@ func TestMemoryCallbackRejectsUnauthenticatedAndArbitraryRequests(t *testing.T) 
 		status             int
 	}{
 		{"missing grant", "", `{}`, 401},
-		{"invalid grant", "Bearer invalid", `{"run_id":"00000000-0000-0000-0000-000000000001","summary":"Summary","expected_version":0}`, 401},
+		{"invalid grant", "Bearer invalid", `{"run_id":"00000000-0000-0000-0000-000000000001","summary":"Summary","step_id":1}`, 401},
 		{"arbitrary RPC", "Bearer invalid", `{"method":"DeleteAllChats","params":{}}`, 400},
-		{"untrusted identity", "Bearer invalid", `{"run_id":"run","user_id":"other","summary":"Summary","expected_version":0}`, 400},
+		{"untrusted identity", "Bearer invalid", `{"run_id":"run","user_id":"other","summary":"Summary","step_id":1}`, 400},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			request := httptest.NewRequest("POST", "/internal/agent/memory", strings.NewReader(test.body))

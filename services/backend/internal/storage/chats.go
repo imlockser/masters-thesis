@@ -36,6 +36,18 @@ func (s *Store) ListChats(ctx context.Context, userID string) ([]Chat, error) {
 	return chats, err
 }
 
+func (s *Store) CheckChatOwner(ctx context.Context, chatID, userID string) error {
+	if err := validateChat(chatID, userID); err != nil {
+		return err
+	}
+	var chat Chat
+	err := s.db.WithContext(ctx).Select("id").Where("id = ? AND user_id = ?", chatID, userID).Take(&chat).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return ErrChatNotFound
+	}
+	return err
+}
+
 func (s *Store) GetChat(ctx context.Context, chatID, userID string) (ChatDetails, error) {
 	if err := validateChat(chatID, userID); err != nil {
 		return ChatDetails{}, err

@@ -1,12 +1,16 @@
+from datetime import UTC
+
 from fastmcp.tools import ToolResult
 from pydantic import AwareDatetime, ValidationError
 
 from ...mcp import mcp
 from ...providers.energy_charts import EnergyData, energy_charts_provider
+from ..table_artifact import TABLE_ARTIFACT_META, table_output_schema, with_table
 
 
 @mcp.tool(
-    output_schema=EnergyData.model_json_schema(mode="serialization"),
+    output_schema=table_output_schema(EnergyData),
+    meta=TABLE_ARTIFACT_META,
     annotations={"readOnlyHint": True},
 )
 async def get_electricity_prices(
@@ -42,6 +46,15 @@ async def get_electricity_prices(
             content=f"Electricity prices unavailable: {error}", is_error=True
         )
 
+    series = result.series[0].id
+    rows = [
+        {
+            "timestamp": row.timestamp.astimezone(UTC).isoformat(),
+            "price_eur_per_mwh": row.values[series],
+        }
+        for row in result.data
+    ]
+    columns = [("timestamp", "datetime"), ("price_eur_per_mwh", "number")]
     return ToolResult(
-        content=result.render(), structured_content=result.model_dump(mode="json")
+        content=result.render(), structured_content=with_table(result, columns, rows)
     )

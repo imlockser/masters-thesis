@@ -1,6 +1,12 @@
 # Local infrastructure
 
 [compose.yaml](../compose.yaml) defines the current development environment.
+
+Start the Compose infrastructure separately with `docker compose up -d`.
+Run `./dev.sh` from the repository root to start the local MCP server, worker,
+Go backend, and Vite. The script installs locked dependencies, registers
+MLflow prompts, and applies application migrations. It exports
+`env/backend.env` for the Go commands. Ctrl+C stops the local process groups.
 Application services run outside Compose. The standalone
 [MCP service](mcp.md) runs separately.
 
@@ -46,6 +52,8 @@ These Compose env files are local and excluded from Git. After cloning, prepare 
   ZITADEL initializes its own database through `start-from-init`.
 - `litellm.env`: Gateway keys, connection to the `litellm` database, and model
   storage in the database.
+  Set `THESIS_MCP_UPSTREAM_URL` for the existing thesis MCP service registered in
+  [litellm.yaml](../litellm.yaml).
 - `seaweedfs.env`: S3 keys and the `mlflow-artifacts` bucket.
 - `mlflow.env`: connection to the `mlflow` database, S3 endpoint and artifact
   bucket, and S3 credentials matching SeaweedFS.

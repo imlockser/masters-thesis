@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -64,6 +66,56 @@ func TestTokenSubjectOwnsRPCAndSSEData(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.Handle("POST /rpc", a.Middleware(auth.RequireUserRole(rpc.NewHandler(store.SaveUserMemory, rpc.ChatMethods(store), rpc.AgentMethods(service)))))
 	mux.Handle("GET /agent/runs/{run_id}/events", a.Middleware(auth.RequireUserRole(http.HandlerFunc(service.Stream))))
+	var artifactRequests atomic.Int32
+	prefix := "conversations/" + own.ID + "/artifacts/"
+	s3 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		artifactRequests.Add(1)
+		if !strings.HasPrefix(r.Header.Get("Authorization"), "AWS4-HMAC-SHA256 ") {
+			t.Error("S3 request was not signed")
+		}
+		switch {
+		case r.URL.Query().Get("prefix") == prefix:
+			w.Header().Set("Content-Type", "application/xml")
+			fmt.Fprintf(w, `<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>%sr1_a1.json</Key></Contents></ListBucketResult>`, prefix)
+		case r.URL.Path == "/artifacts/"+prefix+"r1_a1.json":
+			fmt.Fprint(w, `{"kind":"table","data":{"table":{"schema":{},"data":[]}},"path":"/table"}`)
+		default:
+			t.Errorf("unexpected S3 request: %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer s3.Close()
+	artifacts, err := agent.NewArtifactHandler(store, s3.URL, "artifacts", "test-key", "test-secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	artifactAccess := a.Middleware(auth.RequireUserRole(artifacts))
+	mux.Handle("GET /agent/chats/{chat_id}/artifacts", artifactAccess)
+	mux.Handle("GET /agent/chats/{chat_id}/artifacts/{artifact_ref}", artifactAccess)
+	for _, tc := range []struct {
+		id, suffix, token, body string
+		status                  int
+	}{
+		{own.ID, "", "", "", 401},
+		{foreign.ID, "", "test-user-token", "", 404},
+		{foreign.ID, "/r1_a1", "test-user-token", "", 404},
+		{own.ID, "/not-a-ref", "test-user-token", "", 404},
+		{own.ID, "", "test-user-token", `["r1_a1"]`, 200},
+		{own.ID, "/r1_a1", "test-user-token", `"kind":"table"`, 200},
+	} {
+		req := httptest.NewRequest("GET", "/agent/chats/"+tc.id+"/artifacts"+tc.suffix, nil)
+		if tc.token != "" {
+			req.Header.Set("Authorization", "Bearer "+tc.token)
+		}
+		response := httptest.NewRecorder()
+		mux.ServeHTTP(response, req)
+		if response.Code != tc.status || !strings.Contains(response.Body.String(), tc.body) {
+			t.Fatalf("artifact route returned %d, want %d, body: %s", response.Code, tc.status, response.Body)
+		}
+	}
+	if count := artifactRequests.Load(); count != 2 {
+		t.Fatalf("expected two authorized storage reads, got %d", count)
+	}
 	invoke := func(method string, params map[string]any) (json.RawMessage, int) {
 		t.Helper()
 		body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": method, "params": params})

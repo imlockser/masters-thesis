@@ -1,54 +1,65 @@
 import asyncio
-import signal
+from contextlib import AsyncExitStack
 
 from dbos import DBOS
 
-from .providers.backend import backend_provider
+from . import workflows  # noqa: F401
+from .providers.artifact_store import artifact_store
 from .providers.llm import llm_provider
-from .providers.mcp import mcp_provider
-from .settings import Settings
-from .workflow import QUEUE_NAME
+from .providers.mcp_client import mcp_client
+from .settings import agent_settings
+from .telemetry import setup_mlflow
 
 
-async def main() -> None:
-    settings = Settings()  # pyright: ignore[reportCallIssue]
+async def run_worker() -> None:
+    async with AsyncExitStack() as clients:
+        clients.push_async_callback(llm_provider.close)
+        clients.push_async_callback(mcp_client.close)
 
-    llm_provider.setup(
-        settings.llm_base_url,
-        settings.llm_api_key,
-        settings.llm_model,
-        schema_attempts=1,
-        timeout=60,
-    )
-    mcp_provider.setup(settings.mcp_url, timeout=60)
-    backend_provider.setup(settings.backend_rpc_url, settings.worker_callback_key)
+        llm_provider.setup()
+        artifact_store.setup()
+        mcp_client.setup()
+        setup_mlflow(
+            tracking_uri=agent_settings.mlflow_tracking_uri,
+            experiment_name=agent_settings.mlflow_dbos_experiment,
+        )
 
-    DBOS(
-        config={
-            "name": "energy-agent",
-            "system_database_url": settings.dbos_system_database_url,
-            "use_listen_notify": True,
-            "enable_otlp": False,
-        }
-    )
+        DBOS(
+            config={
+                "name": agent_settings.dbos_app_name,
+                "system_database_url": agent_settings.system_database_url,
+                "use_listen_notify": True,
+            }
+        )
 
-    stopped = asyncio.Event()
-    loop = asyncio.get_running_loop()
+        try:
+            DBOS.listen_queues([agent_settings.queue_name])
+            DBOS.launch()
+            await DBOS.register_queue_async(
+                agent_settings.queue_name,
+                global_concurrency=agent_settings.queue_concurrency,
+            )
+            await asyncio.Event().wait()
+        finally:
+            try:
+                await asyncio.to_thread(DBOS.destroy)
+            finally:
+                current = asyncio.current_task()
+                pending = [task for task in asyncio.all_tasks() if task is not current]
+                for task in pending:
+                    task.cancel()
+                await asyncio.gather(*pending, return_exceptions=True)
 
-    for sig in (signal.SIGINT, signal.SIGTERM):
-        loop.add_signal_handler(sig, stopped.set)
 
+def main() -> None:
     try:
-        DBOS.listen_queues([QUEUE_NAME])
-        DBOS.launch()
-        await DBOS.register_queue_async(QUEUE_NAME, worker_concurrency=10)
-        await stopped.wait()
+        asyncio.run(run_worker())
     finally:
-        await asyncio.to_thread(DBOS.destroy, workflow_completion_timeout_sec=10)
-        await backend_provider.close()
-        await mcp_provider.close()
-        await llm_provider.close()
+        artifact_store.close()
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    try:
+        main()
+    except KeyboardInterrupt:
+        raise SystemExit(130)

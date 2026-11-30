@@ -19,40 +19,56 @@ import {
   Spin,
   Typography,
 } from 'antd'
-import { useRef, useState } from 'react'
+import { PanelRight } from 'lucide-react'
+import { useCallback, useRef, useState } from 'react'
 import type { Chat } from '../api/types'
+import { ArtifactPanel, ArtifactViewer } from './Artifacts'
 import { ChatActions, ChatSidebar } from './ChatSidebar'
 import { MessageInput } from './MessageInput'
 import { MessageList } from './MessageList'
+import { useArtifacts } from './useArtifacts'
 import { useChat } from './useChat'
+
+const sidebarWidth = 272
 
 const prompts = [
   {
-    title: 'Solar forecast', detail: 'Next six hours', icon: <SunOutlined />,
-    text: 'Forecast solar generation in Germany for the next six hours.',
+    title: 'Solar forecast', detail: 'Today’s solar resource', icon: <SunOutlined />,
+    text: 'Forecast hourly solar irradiance in Madrid today and show it as a line chart.',
   },
   {
-    title: 'Best solar window', detail: 'Peak two-hour period', icon: <ClockCircleOutlined />,
-    text: 'Which two consecutive hours in the next 24 hours have the highest forecast solar generation in Germany?',
+    title: 'Best solar hours', detail: 'Peak two-hour window', icon: <ClockCircleOutlined />,
+    text: 'Which two consecutive hours tomorrow have the highest forecast solar irradiance in Rome?',
   },
   {
-    title: 'Electricity prices', detail: 'Today’s DE–LU prices', icon: <RiseOutlined />,
-    text: 'Show today’s day-ahead wholesale electricity prices for the DE–LU bidding zone.',
+    title: 'Cross-country comparison', detail: 'Spain and France', icon: <RiseOutlined />,
+    text: 'Compare reported solar generation in Spain and France for the latest complete UTC day, with charts.',
   },
   {
-    title: 'Generation mix', detail: 'Latest reported day', icon: <BarChartOutlined />,
-    text: 'Show Germany’s electricity generation by source for the most recent complete day with reported data.',
+    title: 'European solar report', detail: 'EU weekly generation', icon: <BarChartOutlined />,
+    text: 'Prepare a concise report on reported European Union solar generation over the last seven complete UTC days. Include a chart and explain the main changes.',
   },
 ]
 
-export function ChatPage({ dark, onToggleTheme }: {
+export function ChatPage({ dark, onToggleTheme, visible = true }: {
   dark: boolean
   onToggleTheme: () => void
+  visible?: boolean
 }) {
   const state = useChat()
   const { message, modal } = App.useApp()
   const screens = Grid.useBreakpoint()
   const [drawer, setDrawer] = useState(false)
+  const [artifactsOpen, setArtifactsOpen] = useState(false)
+  const [focused, setFocused] = useState<{ chatId: string | null; ref: string }>()
+  const artifactRevision = state.run && state.run.artifactRevision >= 0
+    ? `${state.run.id}:${state.run.artifactRevision}`
+    : ''
+  const artifacts = useArtifacts(state.selectedId, artifactRevision)
+  const openArtifact = useCallback((ref: string) => {
+    setArtifactsOpen(false)
+    setFocused({ chatId: state.selectedId, ref })
+  }, [state.selectedId])
   const [openChatMenuId, setOpenChatMenuId] = useState<string | null>(null)
   const [mutating, setMutating] = useState(false)
   const [deletingAll, setDeletingAll] = useState(false)
@@ -133,7 +149,7 @@ export function ChatPage({ dark, onToggleTheme }: {
   const loading = state.loadingChat || state.loadingList
   const conversation = state.chat && (state.chat.messages.length > 0 || state.run) ? state.chat : null
   const showWelcome = !loading && !conversation
-  const inputDisabled = state.busy || state.loadingList || (!!state.selectedId && !state.chat)
+  const inputDisabled = !visible || state.busy || state.loadingList || (!!state.selectedId && !state.chat)
   const sidebar = (
     <ChatSidebar
       dark={dark}
@@ -164,7 +180,7 @@ export function ChatPage({ dark, onToggleTheme }: {
   return (
     <Layout className="app-layout">
       {screens.lg ? (
-        <Layout.Sider width={272} theme="light" className="sidebar">
+        <Layout.Sider width={sidebarWidth} theme="light" className="sidebar">
           {sidebar}
         </Layout.Sider>
       ) : (
@@ -174,7 +190,7 @@ export function ChatPage({ dark, onToggleTheme }: {
           placement="left"
           open={drawer}
           onClose={() => setDrawer(false)}
-          size={280}
+          size={sidebarWidth}
           styles={{ body: { padding: 0 } }}
         >
           {sidebar}
@@ -182,7 +198,7 @@ export function ChatPage({ dark, onToggleTheme }: {
       )}
 
       <Layout className="conversation-layout">
-        {(!screens.lg || conversation) && (
+        {(!screens.lg || !screens.xl || conversation) && (
           <header className="conversation-header">
             {!screens.lg && (
               <Button
@@ -220,6 +236,10 @@ export function ChatPage({ dark, onToggleTheme }: {
                 </ChatActions>
               </h1>
             )}
+            {!screens.xl && (
+              <Button type="text" className="open-artifacts" icon={<PanelRight size={18} />}
+                aria-label="Open artifacts" title="Artifacts" onClick={() => setArtifactsOpen(true)} />
+            )}
           </header>
         )}
 
@@ -248,20 +268,27 @@ export function ChatPage({ dark, onToggleTheme }: {
         )}
 
         <main className={`conversation-main${showWelcome ? ' conversation-start' : ''}`}>
-          {loading ? (
+          {loading && !conversation ? (
             <div className="centered">
               <Spin delay={300} description="Loading chat…" style={{ color: 'var(--ant-color-text-secondary)' }} />
             </div>
           ) : conversation ? (
-            <MessageList chat={conversation} run={state.run} />
+            <MessageList
+              chat={conversation}
+              run={state.run}
+              archivedRuns={state.archivedRuns}
+              dark={dark}
+              loadArtifact={artifacts.load}
+              onOpenArtifact={openArtifact}
+            />
           ) : (
             <div className="welcome">
               <span className="welcome-mark" aria-hidden="true"><ThunderboltOutlined /></span>
               <Typography.Title level={1} className="welcome-title">
-                Explore Germany’s energy data
+                Explore Europe’s solar energy
               </Typography.Title>
               <Typography.Paragraph type="secondary">
-                Solar forecasts, generation mix, and day-ahead prices.
+                Solar generation, irradiance forecasts, and cross-country comparisons.
               </Typography.Paragraph>
             </div>
           )}
@@ -306,6 +333,20 @@ export function ChatPage({ dark, onToggleTheme }: {
           />
         </main>
       </Layout>
+
+      {screens.xl ? (
+        <Layout.Sider width={sidebarWidth} className="artifacts-sidebar" theme="light">
+          <ArtifactPanel key={state.selectedId} catalog={artifacts} dark={dark} onOpen={openArtifact} />
+        </Layout.Sider>
+      ) : (
+        <Drawer title="Artifacts" placement="right" size={sidebarWidth} open={artifactsOpen}
+          onClose={() => setArtifactsOpen(false)} className="artifacts-drawer" styles={{ body: { padding: 0 } }}>
+          <ArtifactPanel key={state.selectedId} catalog={artifacts} dark={dark} onOpen={openArtifact} />
+        </Drawer>
+      )}
+
+      <ArtifactViewer artifactRef={focused?.chatId === state.selectedId ? focused?.ref : undefined}
+        load={artifacts.load} dark={dark} onClose={() => setFocused(undefined)} />
 
       <Modal
         title="Rename chat"

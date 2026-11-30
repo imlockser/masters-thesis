@@ -391,7 +391,21 @@ def test_both_api_tools_through_mcp_return_cached_data(monkeypatch):
                             mode="serialization"
                         )["properties"]
                     )
+                    table = first.structured_content["table"]
+                    assert table == second.structured_content["table"]
+                    assert table["schema"]["fields"][0] == {
+                        "name": "timestamp",
+                        "type": "datetime",
+                        "tz": "UTC",
+                    }
                     if name == "get_generation_mix":
+                        assert {row["source"] for row in table["data"]} == {
+                            "Solar",
+                            "Wind onshore",
+                        }
+                        assert table["data"][0]["generation_mw"] is None
+                        assert table["data"][0]["energy_mwh"] is None
+                        assert table["data"][1]["energy_mwh"] == 50
                         assert (
                             "Solar: incomplete (95/96 intervals reported)"
                             in first.content[0].text
@@ -400,6 +414,7 @@ def test_both_api_tools_through_mcp_return_cached_data(monkeypatch):
                         assert "2024-06-01 — generation by source" in text
                         assert "highest interval-average power 200.00 MW" in text
                     else:
+                        assert table["data"][0]["price_eur_per_mwh"] == -10
                         assert "-10.00" in first.content[0].text
                         assert "2024-06-01 — electricity prices" in text
                         assert (

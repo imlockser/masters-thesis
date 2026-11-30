@@ -18,6 +18,7 @@ Create the ignored `env/backend.env`, without comments, with these settings:
 | --- | --- |
 | `DATABASE_URL` | `app` |
 | `DBOS_SYSTEM_DATABASE_URL` | `agent_dbos_sys`, matching the agent worker. |
+| `S3_ENDPOINT_URL`, `S3_BUCKET`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | Artifact store settings, matching `env/agent.env`. |
 | `PORT` | Backend HTTP port; defaults to `8081` when unset or empty. |
 | `ZITADEL_ISSUER` | Exact issuer, `http://localhost:8080` locally. |
 | `ZITADEL_PROJECT_ID` | Required token audience, `398272774335889413`. |
@@ -56,8 +57,8 @@ most 20 open connections. Reuse the Store across concurrent requests and call
 | `chats` | UUID ID, ZITADEL `user_id`, title, and creation time. |
 | `messages` | Generated numeric ID, chat foreign key, role, JSONB payload, and creation time. Deleting a chat cascades to its messages. |
 | `user_memory` | One summary per `user_id`, an incrementing version, and update time. Independent of chats. |
-| `agent_runs` | Request/workflow UUID, chat and user-message references, context snapshot, pending/completed/failed state, structured artifacts, and completion time. Deleted with its chat. |
-| `run_memory_callbacks` | Run and expected-version receipts for idempotent memory saves; deleted with their run. |
+| `agent_runs` | Request/workflow UUID, chat and user-message references, context snapshot, pending/completed/failed state, native Responses workflow result, and completion time. Deleted with its chat. |
+| `run_memory_callbacks` | Run and DBOS step receipts for idempotent memory saves; deleted with their run. |
 
 IDs and creation times are generated automatically. `user_id` is an external
 identity, without a foreign key into ZITADEL's database. Indexes cover chat
@@ -242,3 +243,9 @@ Go/Python integration starts the real agent workflow with deterministic LLM/MCP
 fixtures using the root `.venv`. It checks enqueue, live SSE and replay, five-turn
 history, run-scoped memory callbacks, artifacts, disconnect persistence, prepared-run recovery, and
 ten overlapping requests. It requires the Python environment from `uv sync`.
+
+
+The authenticated `GET /solar/generation?country=eu` route returns reported solar
+generation from Fraunhofer ISE Energy-Charts. It covers the seven completed UTC
+days preceding the request, preserves missing interval values, and caches each
+area separately. The Vite proxy forwards `/solar/` to the Go backend.

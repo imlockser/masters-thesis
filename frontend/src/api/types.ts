@@ -37,31 +37,44 @@ export interface StartedRun {
 }
 
 export interface Artifact {
-  tool_call_id: string
-  name: string
+  kind: 'table' | 'chart' | 'unknown'
   data: Record<string, unknown>
+  path?: string | null
 }
 
-export type AgentEvent = { sequence: number } & (
-  | { type: 'run_started'; chat_id: string }
-  | { type: 'generation_started'; message_index: number }
-  | { type: 'text_delta'; message_index: number; text: string }
-  | { type: 'message_completed'; message_index: number; message: Message }
-  | { type: 'tool_started'; tool_call_id: string; name: string }
-  | {
-      type: 'tool_completed'
-      tool_call_id: string
-      name: string
-      message_index: number
-      message: Message
-      artifact: Artifact | null
-    }
-  | {
-      type: 'run_completed'
-      result: { chat_id: string; messages: Message[]; artifacts: Artifact[] }
-    }
-  | { type: 'run_failed'; error: string }
+export interface TokenUsage {
+  input_tokens: number
+  output_tokens: number
+  total_tokens: number
+  cached_tokens: number | null
+}
+
+interface Attempt {
+  round: number
+  attempt_id: string
+}
+
+export type AgentToolEvent = Attempt & {
+  kind: 'tool_call'
+  name: string
+  arguments: Record<string, unknown>
+  call_id: string
+  result: string
+}
+
+export type AgentEvent = { id: number } & (
+  | (Attempt & { kind: 'round_started' })
+  | (Attempt & { kind: 'thinking' | 'answer'; text: string })
+  | AgentToolEvent
+  | { kind: 'done'; output: ResponseItem[]; rounds: number; duration_sec: number; usage: TokenUsage | null }
+  | { kind: 'failed'; message: string; round?: number; attempt_id?: string; usage?: TokenUsage | null }
 )
+
+export interface ResponseItem {
+  type?: string
+  role?: string
+  content?: { type: string; text?: string }[] | string
+}
 
 export function messageText(message: Message): string {
   if (typeof message.content === 'string') return message.content

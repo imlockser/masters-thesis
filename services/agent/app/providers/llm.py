@@ -1,288 +1,121 @@
-import asyncio
-from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine
-from functools import wraps
-from typing import Any, Concatenate
+import json
+from collections.abc import AsyncIterator
+from typing import Any, cast
 
-from openai import (
-    APIConnectionError,
-    AsyncOpenAI,
-    InternalServerError,
-    Omit,
-    RateLimitError,
-    omit,
-)
-from openai.types.chat import (
-    ChatCompletionMessage,
-    ChatCompletionMessageParam,
-    ChatCompletionToolParam,
-    completion_create_params,
-)
-from pydantic import BaseModel, ValidationError
+from openai import AsyncOpenAI, omit
+from openai.types.responses import FunctionTool, FunctionToolParam, ResponseInputParam
 
-
-class EmptyLLMResponse(RuntimeError):
-    pass
-
-
-class IncompleteLLMResponse(RuntimeError):
-    pass
-
-
-class InvalidLLMJSON(RuntimeError):
-    def __init__(self, message: str, content: str = "") -> None:
-        super().__init__(message)
-        self.content = content
-
-
-UNREADY = "LLMProvider is not initialized. Call setup() first."
-
-FAULT = "What you returned was rejected: {error}\nAnswer again so that it is not."
-
-
-def _correction(
-    fault: EmptyLLMResponse | InvalidLLMJSON,
-) -> list[ChatCompletionMessageParam]:
-    written = getattr(fault, "content", "")
-    shown: list[ChatCompletionMessageParam] = (
-        [{"role": "assistant", "content": written}] if written else []
-    )
-
-    return [*shown, {"role": "user", "content": FAULT.format(error=fault)}]
-
-
-def retry_generate[**P, R](
-    func: Callable[
-        Concatenate["LLMProvider", list[ChatCompletionMessageParam], P],
-        Coroutine[Any, Any, R],
-    ],
-) -> Callable[
-    Concatenate["LLMProvider", list[ChatCompletionMessageParam], P],
-    Coroutine[Any, Any, R],
-]:
-    @wraps(func)
-    async def wrapper(
-        self: "LLMProvider",
-        messages: list[ChatCompletionMessageParam],
-        *args: P.args,
-        **kwargs: P.kwargs,
-    ) -> R:
-        history = messages
-
-        for _ in range(1, self._schema_attempts):
-            try:
-                return await func(self, history, *args, **kwargs)
-            except (EmptyLLMResponse, InvalidLLMJSON) as fault:
-                history = [*history, *_correction(fault)]
-                await asyncio.sleep(self._schema_delay)
-            except (APIConnectionError, InternalServerError, RateLimitError):
-                await asyncio.sleep(self._schema_delay)
-
-        return await func(self, history, *args, **kwargs)
-
-    return wrapper
+from ..event import LLMEvent, RoundDone, StreamError, TextDelta, ToolCall
+from ..settings import agent_settings
 
 
 class LLMProvider:
     def __init__(self) -> None:
         self._client: AsyncOpenAI | None = None
-        self._default_model: str | None = None
-        self._schema_attempts = 3
-        self._schema_delay = 1.0
+        self._model: str = ""
 
     def setup(
         self,
-        url: str,
-        api_key: str,
-        model: str,
-        schema_attempts: int = 3,
-        schema_delay: float = 1.0,
-        timeout: float = 180.0,
-        transport_retries: int = 0,
+        base_url: str = agent_settings.litellm_base_url,
+        api_key: str = agent_settings.litellm_api_key.get_secret_value(),
+        model: str = agent_settings.llm_model,
     ) -> None:
-        if self._client is not None:
-            raise RuntimeError("LLMProvider is already initialized.")
-
-        self._client = AsyncOpenAI(
-            api_key=api_key,
-            base_url=url,
-            timeout=timeout,
-            max_retries=transport_retries,
-        )
-        self._default_model = model
-        self._schema_attempts = schema_attempts
-        self._schema_delay = schema_delay
-
-    @property
-    def client(self) -> AsyncOpenAI:
-        if self._client is None:
-            raise RuntimeError(UNREADY)
-
-        return self._client
-
-    @property
-    def default_model(self) -> str:
-        if self._default_model is None:
-            raise RuntimeError(UNREADY)
-
-        return self._default_model
-
-    async def _complete(
-        self,
-        messages: list[ChatCompletionMessageParam],
-        response_format: completion_create_params.ResponseFormat | Omit = omit,
-        model: str | None = None,
-        temperature: float | Omit = omit,
-    ) -> str:
-        response = await self.client.chat.completions.create(
-            model=model or self.default_model,
-            messages=messages,
-            response_format=response_format,
-            temperature=temperature,
-        )
-        content = response.choices[0].message.content
-
-        if not content or not content.strip():
-            raise EmptyLLMResponse("LLM returned an empty response.")
-
-        return content
-
-    async def _json(
-        self,
-        messages: list[ChatCompletionMessageParam],
-        schema: dict[str, Any],
-        name: str,
-        model: str | None = None,
-        temperature: float | Omit = omit,
-    ) -> str:
-        return await self._complete(
-            messages,
-            {"type": "json_schema", "json_schema": {"name": name, "schema": schema}},
-            model,
-            temperature,
-        )
-
-    @retry_generate
-    async def generate(
-        self, messages: list[ChatCompletionMessageParam], *, model: str | None = None
-    ) -> str:
-        return await self._complete(messages, model=model)
-
-    async def generate_stream(
-        self, messages: list[ChatCompletionMessageParam], *, model: str | None = None
-    ) -> AsyncGenerator[str]:
-        has_text = False
-        finished = False
-
-        async with await self.client.chat.completions.create(
-            model=model or self.default_model,
-            messages=messages,
-            stream=True,
-        ) as stream:
-            async for chunk in stream:
-                if not chunk.choices:
-                    continue
-
-                choice = chunk.choices[0]
-                text = choice.delta.content
-                if text:
-                    has_text = has_text or bool(text.strip())
-                    yield text
-                if choice.finish_reason is not None:
-                    if choice.finish_reason != "stop":
-                        raise IncompleteLLMResponse(
-                            f"LLM stream stopped with reason: {choice.finish_reason}."
-                        )
-
-                    finished = True
-
-        if not has_text:
-            raise EmptyLLMResponse("LLM returned an empty response.")
-        if not finished:
-            raise IncompleteLLMResponse("LLM stream ended without a completion marker.")
-
-    @retry_generate
-    async def generate_json[T: BaseModel](
-        self,
-        messages: list[ChatCompletionMessageParam],
-        *,
-        response_model: type[T],
-        model: str | None = None,
-        temperature: float | Omit = omit,
-    ) -> T:
-        content = await self._json(
-            messages,
-            response_model.model_json_schema(),
-            response_model.__name__,
-            model,
-            temperature,
-        )
-
-        try:
-            return response_model.model_validate_json(content)
-        except ValidationError as exc:
-            raise InvalidLLMJSON(
-                f"LLM response does not match {response_model.__name__}: {exc}",
-                content,
-            ) from exc
-
-    @retry_generate
-    async def tool_call(
-        self,
-        messages: list[ChatCompletionMessageParam],
-        *,
-        tools: list[ChatCompletionToolParam],
-        model: str | None = None,
-    ) -> ChatCompletionMessage:
-        response = await self.client.chat.completions.create(
-            model=model or self.default_model,
-            messages=messages,
-            tools=tools or omit,
-        )
-        if not response.choices:
-            raise EmptyLLMResponse("LLM returned no choices.")
-
-        message = response.choices[0].message
-        if not message.tool_calls and not (message.content and message.content.strip()):
-            raise EmptyLLMResponse("LLM returned an empty response.")
-
-        return message
+        self._client = AsyncOpenAI(base_url=base_url, api_key=api_key)
+        self._model = model
 
     async def close(self) -> None:
         if self._client is not None:
             await self._client.close()
             self._client = None
+            self._model = ""
 
-    async def tool_call_stream(
+    @property
+    def client(self) -> AsyncOpenAI:
+        if self._client is None:
+            raise RuntimeError("LLMProvider is not initialized. Call setup() first.")
+        return self._client
+
+    @property
+    def model(self) -> str:
+        if not self._model:
+            raise RuntimeError("LLMProvider is not initialized. Call setup() first.")
+        return self._model
+
+    async def stream(
         self,
-        messages: list[ChatCompletionMessageParam],
-        *,
-        tools: list[ChatCompletionToolParam],
-        on_text: Callable[[str], Awaitable[None]],
-        model: str | None = None,
-    ) -> ChatCompletionMessage:
-        async with self.client.chat.completions.stream(
-            model=model or self.default_model,
-            messages=messages,
-            tools=tools or omit,
-        ) as stream:
-            async for event in stream:
-                if event.type == "content.delta":
-                    await on_text(event.delta)
+        input: list[dict[str, Any]],
+        tools: list[FunctionTool],
+        max_output_tokens: int = agent_settings.llm_max_output_tokens,
+    ) -> AsyncIterator[LLMEvent]:
+        tool_definitions = [
+            tool.model_dump(mode="json", exclude_unset=True) for tool in tools
+        ]
+        # MLflow expects a properties object even for tools without arguments.
+        for tool in tool_definitions:
+            if (parameters := tool.get("parameters")) is not None:
+                parameters.setdefault("properties", {})
 
-            response = await stream.get_final_completion()
+        stream = await self.client.responses.create(
+            model=self.model,
+            input=cast(ResponseInputParam, input),
+            tools=cast(list[FunctionToolParam], tool_definitions),
+            tool_choice=omit if tool_definitions else "none",
+            max_output_tokens=max_output_tokens,
+            stream=True,
+        )
 
-        if not response.choices:
-            raise EmptyLLMResponse("LLM returned no choices.")
+        terminal_event: RoundDone | StreamError | None = None
+        async for event in stream:
+            match event.type:
+                case (
+                    "response.reasoning_summary_text.delta"
+                    | "response.reasoning_text.delta"
+                ):
+                    yield TextDelta(kind="thinking", text=event.delta)
 
-        choice = response.choices[0]
-        if choice.finish_reason not in {"stop", "tool_calls"}:
-            raise IncompleteLLMResponse("LLM stream did not complete successfully.")
+                case "response.output_text.delta":
+                    yield TextDelta(kind="answer", text=event.delta)
 
-        message = choice.message
-        if not message.tool_calls and not (message.content and message.content.strip()):
-            raise EmptyLLMResponse("LLM returned an empty response.")
+                case "response.completed":
+                    for item in event.response.output:
+                        if item.type == "function_call":
+                            yield ToolCall(
+                                name=item.name,
+                                arguments=json.loads(item.arguments or "{}"),
+                                call_id=item.call_id,
+                                result=None,
+                            )
+                    terminal_event = RoundDone(
+                        output=[
+                            item.model_dump(exclude_unset=True)
+                            for item in event.response.output
+                        ],
+                        usage=event.response.usage,
+                    )
 
-        return message
+                case "response.incomplete":
+                    details = event.response.incomplete_details
+                    reason = details.reason if details and details.reason else "unknown"
+                    message = f"Model response incomplete: {reason}"
+                    if reason == "max_output_tokens":
+                        message = f"Model reached the output token limit ({max_output_tokens})"
+                    terminal_event = StreamError(
+                        message=message, usage=event.response.usage
+                    )
+
+                case "response.failed":
+                    error = event.response.error
+                    terminal_event = StreamError(
+                        message=error.message if error else "Model response failed",
+                        usage=event.response.usage,
+                    )
+
+                case "error":
+                    terminal_event = StreamError(message=event.message)
+
+        # MLflow closes the LLM span when the SDK stream reaches EOF.
+        if terminal_event is not None:
+            yield terminal_event
 
 
 llm_provider = LLMProvider()

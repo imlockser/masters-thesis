@@ -4,31 +4,34 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
-	"time"
 
 	"masters-thesis/backend/internal/storage"
 )
 
-func TestRequestContextPreservesHistoryMemoryAndUTC(t *testing.T) {
+func TestRequestUsesResponsesHistoryAndConversationIdentity(t *testing.T) {
+	prior := json.RawMessage(`{"type":"function_call_output","call_id":"call-1","output":"42"}`)
 	run := storage.AgentRun{
-		ChatID: "chat", CreatedAt: time.Date(2026, 10, 25, 15, 0, 0, 0, time.FixedZone("local", 3600)),
+		ChatID: "chat", UserMessageID: 17,
 		Payload: storage.RunPayload{
-			UserID: "user", MemorySummary: "Prefers solar.", MemoryVersion: 4,
+			MemorySummary: "Prefers solar.", History: []json.RawMessage{prior},
 			Messages: []storage.LLMMessage{{Role: "user", MessageContent: storage.MessageContent{Content: json.RawMessage(`"Forecast"`)}}},
 		},
 	}
-	request := prepareRequest(run)
-	if request.UserID != "user" || request.ChatID != "chat" || request.MemoryVersion != 4 || len(request.Messages) != 3 {
-		t.Fatalf("Incorrect queued request: %+v", request)
+	request, err := prepareRequest(run)
+	if err != nil || request.Query != "Forecast" || request.ConversationID != "chat" || request.RunNumber != 17 ||
+		len(request.History) != 2 || !strings.Contains(string(request.History[0]), "Prefers solar.") ||
+		string(request.History[1]) != string(prior) {
+		t.Fatalf("Incorrect queued request: %+v (%v)", request, err)
 	}
-	if !strings.Contains(string(request.Messages[0].Content), "2026-10-25T14:00:00Z") || !strings.Contains(string(request.Messages[1].Content), "Prefers solar.") || request.Messages[2].Role != "user" {
-		t.Fatalf("Incorrect context ordering: %+v", request.Messages)
-	}
-	if len(run.Payload.Messages) != 1 {
-		t.Fatal("Request construction modified the stored history")
-	}
-	run.Payload.MemorySummary = ""
-	if request := prepareRequest(run); len(request.Messages) != 2 {
-		t.Fatal("Empty memory should not create a context message")
+}
+
+func TestResultAnswerUsesOnlyFinalRound(t *testing.T) {
+	result := Result{Output: []json.RawMessage{
+		json.RawMessage(`{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Working"}]}`),
+		json.RawMessage(`{"type":"function_call_output","call_id":"call-1","output":"42"}`),
+		json.RawMessage(`{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Forecast: "},{"type":"output_text","text":"42"}]}`),
+	}}
+	if result.answer() != "Forecast: 42" {
+		t.Fatalf("Incorrect final answer: %q", result.answer())
 	}
 }

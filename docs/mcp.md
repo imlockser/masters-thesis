@@ -134,3 +134,15 @@ repeated cached results and HTTP request counts, concurrent cache misses, TTL
 expiry, rate-limit cooldown, DST days, incomplete data, malformed responses, and
 solar-window selection against published Parquet forecasts. External API calls
 are replaced with HTTPX mock transports.
+
+
+Forecast, day-ahead prices, and generation-mix results include a table at
+`/table` in their structured payload. Tool metadata identifies the path so
+the agent can pass the saved reference to `query_table` or `plot_table`.
+
+
+The `get_european_solar_generation` tool reads country and EU solar generation
+from Fraunhofer ISE Energy-Charts. `forecast_solar_irradiance` queries Open-Meteo
+for hourly horizontal irradiance at European coordinates. Its W/m² forecast
+describes solar resource. The trained generation forecast covers the country
+used in its training and validation.

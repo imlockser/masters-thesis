@@ -1,0 +1,4 @@
+mcp_servers:
+  thesis:
+    url: os.environ/THESIS_MCP_UPSTREAM_URL
+    transport: http

@@ -80,7 +80,7 @@ export function MessageInput({
             ref={input}
             variant="borderless"
             aria-label="Message"
-            placeholder="Ask about Germany’s energy…"
+            placeholder="Ask about solar energy in Europe…"
             value={value}
             onChange={(event) => onChange(event.target.value)}
             autoSize={{ minRows: 1, maxRows: 6 }}

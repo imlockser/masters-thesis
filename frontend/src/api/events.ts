@@ -1,15 +1,34 @@
 import type { AgentEvent } from './types'
 
-const types: ReadonlySet<string> = new Set([
-  'run_started',
-  'generation_started',
-  'text_delta',
-  'message_completed',
-  'tool_started',
-  'tool_completed',
-  'run_completed',
-  'run_failed',
-])
+export function isTerminal(event: AgentEvent) {
+  return event.kind === 'done' || event.kind === 'failed'
+}
+
+function decodeEvent(kind: string, eventId: string, data: string[]): AgentEvent {
+  const id = Number(eventId)
+  const event = JSON.parse(data.join('\n'))
+  if (!/^\d+$/.test(eventId) || !Number.isSafeInteger(id) || event?.kind !== kind)
+    throw new Error('Invalid agent event.')
+
+  const attempt = Number.isSafeInteger(event.round) && event.round > 0 &&
+    typeof event.attempt_id === 'string' && event.attempt_id.length > 0
+  let valid = false
+  switch (kind) {
+    case 'round_started': valid = attempt; break
+    case 'answer':
+    case 'thinking': valid = attempt && typeof event.text === 'string'; break
+    case 'tool_call':
+      valid = attempt && typeof event.name === 'string' &&
+        typeof event.call_id === 'string' && typeof event.result === 'string'
+      break
+    case 'done': valid = Array.isArray(event.output); break
+    case 'failed': valid = typeof event.message === 'string'; break
+  }
+  if (!valid) throw new Error('Invalid agent event.')
+  return { ...event, id }
+}
+
+const kinds = new Set(['round_started', 'thinking', 'answer', 'tool_call', 'done', 'failed'])
 
 export function listenToRun(
   url: string,
@@ -21,7 +40,7 @@ export function listenToRun(
   const controller = new AbortController()
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
   let retryTimer: ReturnType<typeof setTimeout> | undefined
-  let lastSequence = -1
+  let lastEventId = -1
 
   function close() {
     controller.abort()
@@ -47,7 +66,7 @@ export function listenToRun(
         Accept: 'text/event-stream',
         Authorization: `Bearer ${token}`,
       })
-      if (lastSequence >= 0) headers.set('Last-Event-ID', String(lastSequence))
+      if (lastEventId >= 0) headers.set('Last-Event-ID', String(lastEventId))
 
       const response = await fetch(url, {
         headers,
@@ -83,21 +102,12 @@ export function listenToRun(
         if (value === '') {
           if (type === 'stream_error') {
             reconnect = true
-          } else if (types.has(type) && data.length) {
+          } else if (kinds.has(type)) {
             try {
-              const event = JSON.parse(data.join('\n')) as AgentEvent
-              if (
-                event?.type !== type ||
-                !Number.isSafeInteger(event.sequence) ||
-                event.sequence < 0 ||
-                (eventId !== '' && eventId !== String(event.sequence))
-              ) {
-                throw new Error('Invalid agent event.')
-              }
-
-              if (event.sequence > lastSequence) {
-                lastSequence = event.sequence
-                if (type === 'run_completed' || type === 'run_failed') close()
+              const event = decodeEvent(type, eventId, data)
+              if (event.id > lastEventId) {
+                lastEventId = event.id
+                if (isTerminal(event)) close()
                 onEvent(event)
               }
             } catch {

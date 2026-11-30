@@ -1,5 +1,7 @@
 import { App as AntApp, ConfigProvider, theme } from "antd";
 import { useLayoutEffect, useState } from "react";
+import { PanelsTopLeft, MessagesSquare } from "lucide-react";
+import { Dashboard } from "./dashboard/Dashboard";
 import { ChatPage } from "./chat/ChatPage";
 
 const themeKey = "energy-assistant:theme";
@@ -13,11 +15,13 @@ export default function App() {
     }
   });
 
-  const primary = dark ? "#C6A0F6" : "#8839EF";
-  const primaryTint = dark ? "#363A4F" : "#E9DFF7";
-  const secondaryText = dark ? "#A5ADCB" : "#5C5F77";
-  const actionText = dark ? "#181926" : "#FFFFFF";
-  const background = dark ? "#24273A" : "#EFF1F5";
+  const [mode, setMode] = useState<"chat" | "dashboard">("chat");
+  const [dashboardVisited, setDashboardVisited] = useState(false);
+  const primary = dark ? "#7dd3ba" : "#176b58";
+  const primaryTint = dark ? "#283d33" : "#e8f1e9";
+  const secondaryText = dark ? "#abbcb0" : "#52635a";
+  const actionText = dark ? "#12241d" : "#FFFFFF";
+  const background = dark ? "#161d19" : "#fafbf7";
   const colorScheme = dark ? "dark" : "light";
 
   useLayoutEffect(() => {
@@ -45,30 +49,31 @@ export default function App() {
       algorithm: dark ? theme.darkAlgorithm : theme.defaultAlgorithm,
       token: {
         borderRadius: 10,
+        fontFamily: '"Manrope Variable", system-ui, sans-serif',
         colorPrimary: primary,
         colorPrimaryBg: primaryTint,
         colorLink: primary,
         colorBgLayout: background,
-        colorBgContainer: dark ? "#292C41" : "#F9FAFB",
-        colorBgElevated: dark ? "#363A4F" : "#F9FAFB",
-        colorText: dark ? "#CAD3F5" : "#4C4F69",
+        colorBgContainer: dark ? "#1f2a24" : "#fffefa",
+        colorBgElevated: dark ? "#283d33" : "#fffefa",
+        colorText: dark ? "#e7efe8" : "#25372d",
         colorTextSecondary: secondaryText,
         colorTextDescription: secondaryText,
         colorTextPlaceholder: secondaryText,
-        colorSuccess: dark ? "#A6DA95" : "#2C721F",
-        colorSuccessBg: dark ? "#273729" : "#E6F0E3",
-        colorInfo: dark ? "#8AADF4" : "#1955C5",
-        colorInfoBg: dark ? "#2B3651" : "#E3EBFB",
-        colorError: dark ? "#ED8796" : "#D20F39",
-        colorErrorBg: dark ? "#412C3D" : "#F9E4E9",
-        colorWarning: dark ? "#EED49F" : "#986000",
-        colorBorder: dark ? "#5B6078" : "#ACB0BE",
-        colorBorderSecondary: dark ? "#363A4F" : "#CCD0DA",
+        colorSuccess: dark ? "#9dd6ad" : "#256541",
+        colorSuccessBg: dark ? "#23382b" : "#e7f3e7",
+        colorInfo: dark ? "#a6c4e6" : "#345d86",
+        colorInfoBg: dark ? "#263849" : "#e9eff6",
+        colorError: dark ? "#f4a29a" : "#a33e30",
+        colorErrorBg: dark ? "#422f2c" : "#f8ebe6",
+        colorWarning: dark ? "#efd09a" : "#905426",
+        colorBorder: dark ? "#506257" : "#cbd6ca",
+        colorBorderSecondary: dark ? "#283d33" : "#dce4da",
       },
       components: {
         Button: {
           primaryColor: actionText,
-          colorPrimaryHover: dark ? primary : "#7833D4",
+          colorPrimaryHover: dark ? primary : "#145743",
           dangerColor: actionText,
           defaultShadow: "none",
           primaryShadow: "none",
@@ -80,7 +85,20 @@ export default function App() {
       },
     }}>
       <AntApp>
-        <ChatPage dark={dark} onToggleTheme={toggleTheme} />
+        <div className="workspace">
+          <nav className="workspace-nav" aria-label="Workspace views">
+            <button type="button" aria-pressed={mode === "chat"} onClick={() => setMode("chat")}><MessagesSquare size={16} /> Chat</button>
+            <button type="button" aria-pressed={mode === "dashboard"} onClick={() => { setDashboardVisited(true); setMode("dashboard"); }}><PanelsTopLeft size={16} /> Dashboard</button>
+          </nav>
+          <div className="workspace-chat" hidden={mode !== "chat"}>
+            <ChatPage dark={dark} onToggleTheme={toggleTheme} visible={mode === "chat"} />
+          </div>
+          {dashboardVisited && (
+            <div className="workspace-dashboard" hidden={mode !== "dashboard"}>
+              <Dashboard dark={dark} />
+            </div>
+          )}
+        </div>
       </AntApp>
     </ConfigProvider>
   );
